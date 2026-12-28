@@ -23,6 +23,9 @@ public class LanguageMessages {
     @Setting("case_granted_off")
     public String caseGrantedOff = "&cNotifications disabled";
 
+    @Setting("case_granted_error")
+    public String caseGrantedError = "&cCould not change the notification setting, try again later";
+
     @Setting("only_for_players")
     public String onlyForPlayersMessage = "This command is for players only.";
 

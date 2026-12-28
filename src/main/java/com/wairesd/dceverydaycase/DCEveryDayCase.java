@@ -5,7 +5,6 @@ import com.jodexindustries.donatecase.api.data.subcommand.SubCommand;
 import com.jodexindustries.donatecase.api.data.subcommand.SubCommandType;
 import com.jodexindustries.donatecase.api.event.Subscriber;
 import com.jodexindustries.donatecase.api.event.plugin.DonateCaseReloadEvent;
-import com.jodexindustries.donatecase.api.scheduler.SchedulerTask;
 import com.wairesd.dceverydaycase.api.DCEDCAPI;
 import com.wairesd.dceverydaycase.api.DCEDCAPIImpl;
 import com.wairesd.dceverydaycase.bootstrap.Main;
@@ -20,20 +19,28 @@ import net.kyori.event.method.annotation.Subscribe;
 import org.bukkit.Bukkit;
 
 import java.io.File;
-import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Logger;
 
+/**
+ * Plugin orchestrator: wiring, lifecycle and reload.
+ *
+ * <p>No part of the startup path waits on a database. {@link #load()} hands the SQLite work to its own
+ * worker thread and {@link DailyCaseService} keeps the daily check paused until the stored timers have
+ * actually arrived, so a locked or missing file delays the feature instead of delaying the tick loop.
+ */
 @Getter
 public class DCEveryDayCase implements Subscriber {
     private final Main plugin;
-    private boolean isPlaceholderRegistered = false;
     private final DCAPI dcapi = DCAPI.getInstance();
     private final ConfigManager config;
+    private final Logger logger;
+
     private DatabaseManager dbManager;
     private DailyCaseService dailyCaseService;
-    private final Logger logger;
-    private SchedulerTask saveTask;
     private OpenCaseListener openCaseListener;
+    private DCEveryDayCaseExpansion expansion;
+    private boolean isPlaceholderRegistered = false;
 
     public DCEveryDayCase(Main plugin) {
         this.plugin = plugin;
@@ -45,9 +52,11 @@ public class DCEveryDayCase implements Subscriber {
         config.load();
         dbManager = new DatabaseManager(plugin);
         dbManager.init();
-        Map<String, Long> lastClaimTimes = dbManager.loadNextClaimTimes();
-        dailyCaseService = new DailyCaseService(plugin, dcapi, lastClaimTimes,
-                config.getClaimCooldown() * 1000, config.getCaseName(), config.getKeysAmount(), config.isDebug());
+        // An empty map on purpose: the stored timers are read on the database thread and merged in by
+        // the service, which does not grant anything before that read has landed.
+        dailyCaseService = new DailyCaseService(plugin, dcapi, new ConcurrentHashMap<String, Long>(),
+                config.getClaimCooldown() * 1000L, config.getCaseName(), config.getKeysAmount(),
+                config.isDebug());
     }
 
     public void enable() {
@@ -60,7 +69,9 @@ public class DCEveryDayCase implements Subscriber {
         }
 
         logger.info("Launch DCEveryDayCaseAddon...");
-        openCaseListener = new OpenCaseListener(dailyCaseService, config.getCaseName(), plugin);
+        // The case name is read through the service on every event, so a reload cannot leave a listener
+        // comparing against a name from the previous configuration.
+        openCaseListener = new OpenCaseListener(dailyCaseService);
         dcapi.getEventBus().register(openCaseListener);
 
         EdcCommand executor = new EdcCommand(plugin);
@@ -77,20 +88,11 @@ public class DCEveryDayCase implements Subscriber {
             dcapi.getSubCommandManager().register(command);
         }
 
-        if (!offLogic && Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
-            registerPlaceholder();
-        }
+        if (!offLogic) registerPlaceholder();
 
-        if (!offLogic) {
-            dailyCaseService.startScheduler();
-        }
-
-        if (plugin.getAddon() != null) {
-            saveTask = dcapi.getPlatform().getScheduler().run(plugin.getAddon(), () ->
-                    dbManager.asyncSaveNextClaimTimes(dailyCaseService.getNextClaimTimes(), () -> {
-                        if (config.isDebug()) logger.info("Data saved in the database");
-                    }), 6000L, 6000L);
-        }
+        // Started in both modes: with the logic switched off the pass only keeps the stored timers and
+        // the join backlog up to date, which the previous version never persisted in that mode.
+        dailyCaseService.startScheduler();
 
         logger.info("DCEveryDayCaseAddon included");
 
@@ -101,15 +103,25 @@ public class DCEveryDayCase implements Subscriber {
 
     public void unload() {
         logger.info("Disconnect DCEveryDayCaseAddon...");
-        if (openCaseListener != null) dcapi.getEventBus().unregister(openCaseListener);
-        dcapi.getEventBus().unregister(this);
-        dailyCaseService.cancelScheduler();
-        if (saveTask != null) saveTask.cancel();
-        dbManager.asyncSaveNextClaimTimes(dailyCaseService.getNextClaimTimes(), () -> {
-            dbManager.close();
-            if (config.isDebug()) logger.info("Database connection is closed");
-        });
+        // Listeners first: nothing may reach the service after its tasks are cancelled.
+        if (openCaseListener != null) {
+            unregisterQuietly(openCaseListener);
+            openCaseListener = null;
+        }
+        unregisterQuietly(this);
         DCEDCAPI.setInstance(null);
+        unregisterPlaceholder();
+
+        DailyCaseService service = dailyCaseService;
+        dailyCaseService = null;
+        if (service != null) service.shutdown();
+
+        // Close last, so the timer save queued by shutdown() is drained before the connection goes.
+        if (dbManager != null) {
+            dbManager.close();
+            dbManager = null;
+        }
+        if (config.isDebug()) logger.info("Database connection is closed");
     }
 
     @Subscribe
@@ -130,31 +142,69 @@ public class DCEveryDayCase implements Subscriber {
     }
 
     private void reloadData() {
-        dbManager.reload();
-        dailyCaseService.reload();
+        if (dbManager != null) dbManager.reload();
+        if (dailyCaseService != null) dailyCaseService.reload();
+    }
+
+    private void unregisterQuietly(Subscriber listener) {
+        try {
+            dcapi.getEventBus().unregister(listener);
+        } catch (Throwable t) {
+            // DonateCase may already be tearing its event bus down.
+            logger.info("The event listener could not be unregistered: " + t);
+        }
     }
 
     private void registerPlaceholder() {
-        if (!isPlaceholderRegistered) {
-            DCEveryDayCaseExpansion expansion = new DCEveryDayCaseExpansion(plugin);
-            if (expansion.register()) {
-                logger.info("Expansion Placeholder is registered.");
-                isPlaceholderRegistered = true;
-            } else {
-                logger.warning("It was not possible to register the extension of PlaceHolder.");
-            }
+        if (isPlaceholderRegistered) return;
+        // A reload on a server without PlaceholderAPI must not reach the expansion at all.
+        if (!placeholderApiAvailable()) return;
+
+        DCEveryDayCaseExpansion current = expansion;
+        if (current == null) {
+            current = new DCEveryDayCaseExpansion(plugin);
+            expansion = current;
+        }
+        boolean registered;
+        try {
+            registered = current.register();
+        } catch (Throwable t) {
+            // PlaceholderAPI may be mid-disable, which is not a reason to fail the reload.
+            logger.warning("It was not possible to register the extension of PlaceHolder: " + t);
+            return;
+        }
+        if (registered) {
+            logger.info("Expansion Placeholder is registered.");
+            isPlaceholderRegistered = true;
+        } else {
+            logger.warning("It was not possible to register the extension of PlaceHolder.");
+        }
+    }
+
+    private boolean placeholderApiAvailable() {
+        try {
+            return Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI");
+        } catch (Throwable t) {
+            logger.warning("PlaceholderAPI presence could not be checked: " + t);
+            return false;
         }
     }
 
     private void unregisterPlaceholder() {
-        if (isPlaceholderRegistered) {
-            DCEveryDayCaseExpansion expansion = new DCEveryDayCaseExpansion(plugin);
-            if (expansion.unregister()) {
+        if (!isPlaceholderRegistered) return;
+        DCEveryDayCaseExpansion current = expansion;
+        expansion = null;
+        isPlaceholderRegistered = false;
+        if (current == null) return;
+        try {
+            if (current.unregister()) {
                 logger.info("Expansion Placeholder is deleted.");
-                isPlaceholderRegistered = false;
             } else {
                 logger.warning("It was not possible to delete the extension of Placeholder.");
             }
+        } catch (Throwable t) {
+            // PlaceholderAPI can be gone already when DonateCase unloads its addons.
+            logger.info("The PlaceholderAPI extension could not be removed: " + t);
         }
     }
 

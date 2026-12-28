@@ -39,6 +39,12 @@ public final class FakeBukkit implements AutoCloseable {
     private final AtomicInteger uuidCounter = new AtomicInteger();
 
     private final Server server = Proxies.withArgs(Server.class, this::handleServer);
+    /** PlaceholderAPI is not installed in the tests; only {@code isPluginEnabled} is answered. */
+    private final org.bukkit.plugin.PluginManager pluginManager = Proxies.withArgs(
+            org.bukkit.plugin.PluginManager.class, (method, args) -> {
+                if ("isPluginEnabled".equals(method.getName())) return Boolean.FALSE;
+                throw new AssertionError("Unexpected PluginManager call: " + method.getName());
+            });
     private volatile Thread serverThread;
 
     private FakeBukkit() {
@@ -172,6 +178,8 @@ public final class FakeBukkit implements AutoCloseable {
             }
             case "getName":
                 return "FakePurpur";
+            case "getPluginManager":
+                return pluginManager;
             case "getVersion":
                 return "git-FakePurpur (MC 1.16.5)";
             case "getBukkitVersion":

@@ -1,12 +1,21 @@
 package com.wairesd.dceverydaycase.tools;
 
-import com.jodexindustries.donatecase.api.DCAPI;
 import com.wairesd.dceverydaycase.bootstrap.Main;
 import com.wairesd.dceverydaycase.service.DailyCaseService;
 import me.clip.placeholderapi.expansion.PlaceholderExpansion;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 
+/**
+ * {@code %dceverydaycase_remaining_time%}.
+ *
+ * <p>The previous version asked DonateCase's key cache here, which on a cold entry is
+ * {@code getAsync(player).join()} - the exact call that froze the server thread on 2026-12-28.
+ * Placeholders are requested wherever a scoreboard, a sign or a GUI is refreshed, sometimes several
+ * times per tick and not always from the server thread, so this expansion only reads the snapshot the
+ * periodic check maintains. A value that is not in the snapshot is reported through the claim timer,
+ * which is the same answer the old code gave for a player holding no keys.
+ */
 public class DCEveryDayCaseExpansion extends PlaceholderExpansion {
     private final Main plugin;
 
@@ -31,40 +40,34 @@ public class DCEveryDayCaseExpansion extends PlaceholderExpansion {
 
     @Override
     public String onPlaceholderRequest(Player player, @NotNull String params) {
-        if (plugin.getConfigManager().isTurnOffDailyCaseLogic() &&
-                plugin.getConfigManager().getNewPlayerChoice().equalsIgnoreCase("timer")) {
+        if (!"remaining_time".equalsIgnoreCase(params)) return null;
+        if (plugin.getConfigManager().isTurnOffDailyCaseLogic()
+                && plugin.getConfigManager().getNewPlayerChoice().equalsIgnoreCase("timer")) {
             return "";
         }
 
-        if (!"remaining_time".equalsIgnoreCase(params)) {
-            return null;
-        }
-
-        if (player == null || plugin.getDailyCaseService() == null || plugin.getDCAPI() == null) {
+        DailyCaseService service = plugin.getDailyCaseService();
+        if (player == null || service == null) {
             String info = plugin.getConfigManager().getInfoPlaceholder();
             return info != null ? info : "";
         }
 
-        DailyCaseService service = plugin.getDailyCaseService();
-        DCAPI dcapi = plugin.getDCAPI();
+        // Everything below reads memory: the periodic check owns the only contact with DonateCase.
+        String name = player.getName();
         long now = System.currentTimeMillis();
-        int keys = dcapi.getCaseKeyManager().getCache(service.getCaseName(), player.getName());
+        Integer keys = service.getCachedKeyCount(name);
+        if (keys != null && keys > 0) return availableOrEmpty();
 
-        if (keys > 0) {
-            String available = plugin.getConfigManager().getAvailable();
-            return available != null ? available : "";
-        }
+        long nextClaim = service.getNextClaimTimes().getOrDefault(name, now + service.getClaimCooldown());
+        if (now >= nextClaim) return availableOrEmpty();
 
-        long nextClaim = service.getNextClaimTimes().getOrDefault(player.getName(),
-                now + service.getClaimCooldown());
-        
-        if (now >= nextClaim) {
-            String available = plugin.getConfigManager().getAvailable();
-            return available != null ? available : "";
-        } else {
-            String remaining = plugin.getConfigManager().getRemaining();
-            return remaining != null ? formatTime(remaining, nextClaim - now) : "";
-        }
+        String remaining = plugin.getConfigManager().getRemaining();
+        return remaining != null ? formatTime(remaining, nextClaim - now) : "";
+    }
+
+    private String availableOrEmpty() {
+        String available = plugin.getConfigManager().getAvailable();
+        return available != null ? available : "";
     }
 
     private String formatTime(String template, long millis) {

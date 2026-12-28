@@ -5,6 +5,7 @@ log_console_give_key: 'Выдан ключ {key} игроку {player} для к
 info_placeholder: 'Информация доступна только для игроков'
 case_granted_on: '&aУведомления включены'
 case_granted_off: '&cУведомления отключены'
+case_granted_error: '&cНе удалось изменить настройку уведомлений, попробуйте позже'
 only_for_players: 'Эта команда доступна только для игроков.'
 no_permission: '&cУ вас нет прав.'
 case_ready: '&aВаш ежедневный кейс готов!'

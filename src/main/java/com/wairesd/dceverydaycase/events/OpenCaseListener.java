@@ -6,7 +6,6 @@ import com.jodexindustries.donatecase.api.event.player.JoinEvent;
 import com.jodexindustries.donatecase.api.event.player.OpenCaseEvent;
 import com.jodexindustries.donatecase.api.platform.DCPlayer;
 import com.jodexindustries.donatecase.spigot.tools.BukkitUtils;
-import com.wairesd.dceverydaycase.bootstrap.Main;
 import com.wairesd.dceverydaycase.service.DailyCaseService;
 import net.kyori.event.method.annotation.Subscribe;
 import org.bukkit.entity.Player;
@@ -14,21 +13,26 @@ import org.bukkit.entity.Player;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * Keeps the daily timer in step with what the player does to the case.
+ *
+ * <p>DonateCase posts its events from the thread that finished the work behind them, so nothing here
+ * touches plugin state directly: every call goes through the service, which moves it onto the server
+ * thread. The configured case name is read from the service on each event rather than captured at
+ * construction, because a {@code /donatecase reload} replaces the service's name and this listener
+ * outlives that reload.
+ */
 public class OpenCaseListener implements Subscriber {
     private final DailyCaseService service;
-    private final String targetCaseName;
-    private final Main addon;
     private final Set<String> resetByAnimation = ConcurrentHashMap.newKeySet();
 
-    public OpenCaseListener(DailyCaseService service, String targetCaseName, Main addon) {
+    public OpenCaseListener(DailyCaseService service) {
         this.service = service;
-        this.targetCaseName = targetCaseName;
-        this.addon = addon;
     }
 
     @Subscribe
     public void onAnimationEnd(AnimationEndEvent event) {
-        if (!event.activeCase().caseType().equalsIgnoreCase(targetCaseName)) return;
+        if (!isTargetCase(event.activeCase().caseType())) return;
 
         String playerName = event.activeCase().player().getName();
         resetByAnimation.add(playerName);
@@ -37,59 +41,26 @@ public class OpenCaseListener implements Subscriber {
 
     @Subscribe
     public void onCaseOpen(OpenCaseEvent event) {
-        if (!event.definition().settings().type().equalsIgnoreCase(targetCaseName)) return;
+        if (!isTargetCase(event.definition().settings().type())) return;
 
         DCPlayer dcPlayer = event.player();
         Player player = BukkitUtils.toBukkit(dcPlayer);
+        if (player == null) return;
         String playerName = player.getName();
 
-        if (resetByAnimation.remove(playerName)) return; 
+        // The animation already reset the timer; doing it twice would only shorten the cooldown.
+        if (resetByAnimation.remove(playerName)) return;
 
         service.resetTimer(playerName);
     }
 
     @Subscribe
     public void onPlayerJoin(JoinEvent event) {
-        DCPlayer dcPlayer = event.player();
-        Player player = BukkitUtils.toBukkit(dcPlayer);
-        boolean offLogic = addon.getConfigManager().isTurnOffDailyCaseLogic();
-        String newPlayerChoice = addon.getConfigManager().getNewPlayerChoice();
+        Player player = BukkitUtils.toBukkit(event.player());
+        if (player != null) service.handlePlayerJoin(player.getName());
+    }
 
-        if (offLogic && "timer".equalsIgnoreCase(newPlayerChoice)) {
-            return;
-        }
-
-        if (offLogic && "case".equalsIgnoreCase(newPlayerChoice)) {
-            if (service.getNextClaimTimes().putIfAbsent(player.getName(), -1L) == null) {
-                service.giveGift(player.getName());
-                addon.getDatabaseManager().asyncSaveNextClaimTimes(service.getNextClaimTimes(), () -> {
-                    if (addon.getConfigManager().isDebug())
-                        addon.getDCAPI().getPlatform().getLogger().info("Next claim times updated in database.");
-                });
-            }
-            return;
-        }
-
-        if (!offLogic && "case".equalsIgnoreCase(newPlayerChoice)) {
-            long nextTime = System.currentTimeMillis() + service.getClaimCooldown();
-            if (service.getNextClaimTimes().putIfAbsent(player.getName(), nextTime) == null) {
-                service.giveGift(player.getName());
-                addon.getDatabaseManager().asyncSaveNextClaimTimes(service.getNextClaimTimes(), () -> {
-                    if (addon.getConfigManager().isDebug())
-                        addon.getDCAPI().getPlatform().getLogger().info("Next claim times updated in database.");
-                });
-            }
-            return;
-        }
-
-        if (!offLogic && "timer".equalsIgnoreCase(newPlayerChoice)) {
-            long nextTime = System.currentTimeMillis() + service.getClaimCooldown();
-            if (service.getNextClaimTimes().putIfAbsent(player.getName(), nextTime) == null) {
-                addon.getDatabaseManager().asyncSaveNextClaimTimes(service.getNextClaimTimes(), () -> {
-                    if (addon.getConfigManager().isDebug())
-                        addon.getDCAPI().getPlatform().getLogger().info("Next claim times updated in database.");
-                });
-            }
-        }
+    private boolean isTargetCase(String caseType) {
+        return caseType != null && caseType.equalsIgnoreCase(service.getCaseName());
     }
 }

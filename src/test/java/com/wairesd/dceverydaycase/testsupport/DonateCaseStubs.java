@@ -71,7 +71,16 @@ public final class DonateCaseStubs {
             return this;
         }
 
-        /** Any lookup for this player completes exceptionally: connection reset. */
+        /**
+         * Any lookup for this player completes exceptionally: connection reset.
+         *
+         * <p>Deliberately stronger than the shipped dependency. {@code CaseDatabaseImpl.getKeys(name, player)}
+         * catches its {@code SQLException}, logs a warning and returns the local {@code keys}, which stayed
+         * {@code 0} - so a production database error reaches us as a successful "no keys" answer, never as an
+         * exception, and no test can assert the opposite through this stub. {@code fail} therefore covers the
+         * exceptional branch of {@code UNKNOWN} (transport reset, dependency throwing); the lying-zero branch
+         * is covered by {@link #withKeys(String, int)} at zero plus {@link #failWrites(boolean)}.
+         */
         public HangingKeyManager fail(String player) {
             synchronized (failingPlayers) {
                 failingPlayers.add(player);
@@ -121,19 +130,7 @@ public final class DonateCaseStubs {
             return writes.get();
         }
 
-        public int pendingWriteCount() {
-            synchronized (pendingWrites) {
-                return pendingWrites.size();
-            }
-        }
-
         /** Lookups the stub never answered, i.e. the ones a caller could park on. */
-        public int pendingReadCount() {
-            synchronized (pendingReads) {
-                return pendingReads.size();
-            }
-        }
-
         public int pendingCountTotal() {
             synchronized (pendingCounts) {
                 return pendingCounts.size();

@@ -1,6 +1,7 @@
 package com.wairesd.dceverydaycase.config;
 
 import com.wairesd.dceverydaycase.bootstrap.Main;
+import com.wairesd.dceverydaycase.config.models.AsyncSettings;
 import com.wairesd.dceverydaycase.config.models.ConfigMetadata;
 import com.wairesd.dceverydaycase.config.models.LanguageMessages;
 import com.wairesd.dceverydaycase.config.models.RootConfig;
@@ -195,6 +196,10 @@ public class ConfigManager {
         return currentLanguageMessages.caseGrantedOff;
     }
 
+    public String getCaseGrantedError() {
+        return currentLanguageMessages.caseGrantedError;
+    }
+
     public String getOnlyForPlayersMessage() {
         return currentLanguageMessages.onlyForPlayersMessage;
     }
@@ -205,5 +210,35 @@ public class ConfigManager {
 
     public String getCaseReadyMessage() {
         return currentLanguageMessages.caseReadyMessage;
+    }
+
+    /** How long a confirmed key count may be reused, at least a second so one pass asks once. */
+    public long getKeyCacheTtlMillis() {
+        return clamp(async().keyCacheTtlMillis, 0, 300_000L);
+    }
+
+    /** How long a DonateCase answer may take before the request is dropped; the pass is not blocked by it. */
+    public long getRequestTimeoutMillis() {
+        return clamp(async().requestTimeoutMillis, 50, 600_000L);
+    }
+
+    /** How long a player is left alone after an unconfirmed result, and the first dependency pause. */
+    public long getRetryBackoffMillis() {
+        return clamp(async().retryBackoffMillis, 0, 600_000L);
+    }
+
+    public long getLogThrottleMillis() {
+        return clamp(async().logThrottleMillis, 1_000, 3_600_000L);
+    }
+
+    /** Never null: an older config.yml has no {@code async_settings} block at all. */
+    private AsyncSettings async() {
+        AsyncSettings settings = rootConfig.dailyCaseSettings.asyncSettings;
+        return settings != null ? settings : new AsyncSettings();
+    }
+
+    /** Keeps a mistyped value from creating unbounded work or a check that never gives up. */
+    private static long clamp(long value, long min, long max) {
+        return value < min ? min : Math.min(value, max);
     }
 }

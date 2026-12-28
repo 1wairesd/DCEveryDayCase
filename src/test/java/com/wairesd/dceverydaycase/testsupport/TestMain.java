@@ -31,13 +31,14 @@ public final class TestMain implements Main, AutoCloseable {
     private final Path dataFolder;
     private final LogCaptor logs;
     private final ConfigManager configManager;
-    private final DatabaseManager databaseManager;
+    /** Only used while no core is running; a started core owns the manager the plugin reads. */
+    private DatabaseManager databaseManager;
     private final DonateCaseStubs.RecordingScheduler scheduler;
     private final DonateCaseStubs.HangingKeyManager keyManager;
-    private final DonateCaseStubs.StubDatabase database;
     private final DonateCaseStubs.StubAPI api;
     private final Addon addon;
     private final Plugin plugin;
+    private final DCAPI previousApi;
     private DCEveryDayCase core;
     private DailyCaseService service;
 
@@ -46,9 +47,11 @@ public final class TestMain implements Main, AutoCloseable {
         this.logs = LogCaptor.create("dcedc-" + name);
         this.scheduler = new DonateCaseStubs.RecordingScheduler();
         this.keyManager = new DonateCaseStubs.HangingKeyManager();
-        this.database = new DonateCaseStubs.StubDatabase();
         this.api = new DonateCaseStubs.StubAPI(keyManager,
-                DonateCaseStubs.platform(scheduler, logs.logger()), database);
+                DonateCaseStubs.platform(scheduler, logs.logger()), new DonateCaseStubs.StubDatabase());
+        // DCEveryDayCase reads the dependency through DCAPI.getInstance(), exactly as a real server
+        // hands it over during its own startup.
+        this.previousApi = installDCAPI(api);
         this.addon = Proxies.unused(Addon.class);
         this.plugin = Proxies.of(Plugin.class, method -> {
             switch (method.getName()) {
@@ -69,8 +72,6 @@ public final class TestMain implements Main, AutoCloseable {
         seedResources();
         this.configManager = new ConfigManager(new File(dataFolder.toFile(), "config.yml"), this);
         this.configManager.load();
-        this.databaseManager = new DatabaseManager(this);
-        this.databaseManager.init();
     }
 
     /**
@@ -105,8 +106,27 @@ public final class TestMain implements Main, AutoCloseable {
             core.unload();
         }
         keyManager.close();
-        databaseManager.close();
+        if (databaseManager != null) {
+            databaseManager.close();
+        }
+        installDCAPI(previousApi);
         logs.close();
+    }
+
+    /**
+     * Points {@code DCAPI.instance} at the stub and returns what was installed before, because
+     * {@code Bukkit}/{@code DCAPI} singletons are JVM-wide and must not leak into another test.
+     */
+    private static DCAPI installDCAPI(DCAPI value) {
+        try {
+            java.lang.reflect.Field field = DCAPI.class.getDeclaredField("instance");
+            field.setAccessible(true);
+            DCAPI previous = (DCAPI) field.get(null);
+            field.set(null, value);
+            return previous;
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("Unable to install the DonateCase API stub", e);
+        }
     }
 
     /** Rewrites {@code config.yml} and reloads it; used to prove configuration compatibility. */
@@ -122,14 +142,6 @@ public final class TestMain implements Main, AutoCloseable {
         core.enable();
         service = core.getDailyCaseService();
         return core;
-    }
-
-    public DCEveryDayCase core() {
-        return core;
-    }
-
-    public Path dataFolder() {
-        return dataFolder;
     }
 
     public LogCaptor logs() {
@@ -159,14 +171,6 @@ public final class TestMain implements Main, AutoCloseable {
         return keyManager;
     }
 
-    public DonateCaseStubs.StubDatabase database() {
-        return database;
-    }
-
-    public DonateCaseStubs.StubAPI api() {
-        return api;
-    }
-
     public void setService(DailyCaseService service) {
         this.service = service;
     }
@@ -188,6 +192,14 @@ public final class TestMain implements Main, AutoCloseable {
 
     @Override
     public DatabaseManager getDatabaseManager() {
+        // Production resolves the manager through the running core, so a started core has to be the owner
+        // here as well: otherwise the service would be tested against a database the unload never closes.
+        DCEveryDayCase started = core;
+        if (started != null && started.getDatabaseManager() != null) return started.getDatabaseManager();
+        if (databaseManager == null) {
+            databaseManager = new DatabaseManager(this);
+            databaseManager.init();
+        }
         return databaseManager;
     }
 

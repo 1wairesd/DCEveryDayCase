@@ -11,6 +11,9 @@ public class DailyCaseSettings {
     @Setting("debug")
     public boolean debug = false;
 
+    @Setting("async_settings")
+    public AsyncSettings asyncSettings = new AsyncSettings();
+
     @Setting("Languages")
     public String languages = "en_US";
 }

@@ -7,6 +7,18 @@ DCEveryDayCase:
     turn_off_daily_case_logic: false
   debug: false
   Languages: en_US
+  # Everything below is optional. Without this block the plugin uses the defaults shown here,
+  # which match the behaviour of version 2.3. The values are read on startup and on reload.
+  # async_settings:
+  #   # How long a confirmed key count may be reused before DonateCase is asked again, in ms.
+  #   key_cache_ttl_ms: 1000
+  #   # How long a DonateCase answer may take before the request is dropped and retried, in ms.
+  #   request_timeout_ms: 5000
+  #   # How long a player is left alone after a result could not be confirmed, in ms. The first
+  #   # pause of the whole feature during an outage; it doubles while DonateCase keeps failing.
+  #   retry_backoff_ms: 5000
+  #   # Minimum interval between two identical log messages, in ms.
+  #   log_throttle_ms: 60000
 config:
   version: 1
   type: CONFIG

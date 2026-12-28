@@ -5,6 +5,7 @@ log_console_give_key: 'Видано ключ {key} гравцю {player} для 
 info_placeholder: 'Інформація доступна лише для гравців'
 case_granted_on: '&aСповіщення увімкнено'
 case_granted_off: '&cСповіщення вимкнено'
+case_granted_error: '&cНе вдалося змінити налаштування сповіщень, спробуйте пізніше'
 only_for_players: 'Ця команда доступна лише для гравців.'
 no_permission: '&cУ вас немає прав.'
 case_ready: '&aВаш щоденний кейс готовий!'

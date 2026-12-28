@@ -1,16 +1,11 @@
 package com.wairesd.dceverydaycase;
 
-import com.wairesd.dceverydaycase.service.DailyCaseService;
+import com.wairesd.dceverydaycase.testsupport.ConfigYaml;
 import com.wairesd.dceverydaycase.testsupport.DonateCaseStubs;
-import com.wairesd.dceverydaycase.testsupport.FakeBukkit;
-import com.wairesd.dceverydaycase.testsupport.TestMain;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
-import java.util.HashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -31,105 +26,98 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   org.bukkit.craftbukkit.CraftScheduler.mainThreadHeartbeat(...)
  * </pre>
  *
- * <p>Every test runs the plugin's periodic check the way the server does - on the server thread -
- * and refuses to wait longer than a small budget for it. {@link FakeBukkit#run} reports the stack
- * of the still-blocked thread, so a failure here reproduces the incident directly.
+ * <p>Every test runs the plugin's periodic check the way the server does - on the server thread - and
+ * refuses to wait longer than a small budget for it. {@link FakeBukkit#run} reports the stack of the
+ * still-blocked thread, so a failure here reproduces the incident directly. Against the version that
+ * shipped as 2.3 these tests fail with exactly that stack; see the {@code 0d10b4a} commit record.
  */
-class MainThreadRegressionTest {
-
-    /** Upper bound for one server-thread pass; a tick is 50 ms, the watchdog fired at 61 s. */
-    private static final long SERVER_THREAD_BUDGET_MS = 250;
-
-    private TestMain main;
-    private FakeBukkit bukkit;
-    private DailyCaseService service;
-
-    @BeforeEach
-    void setUp() throws IOException {
-        main = TestMain.create("main-thread");
-        bukkit = FakeBukkit.install();
-        service = new DailyCaseService(main, main.getDCAPI(), new HashMap<String, Long>(),
-                main.config().getClaimCooldown() * 1000L, main.config().getCaseName(),
-                main.config().getKeysAmount(), main.config().isDebug());
-        main.setService(service);
-        service.startScheduler();
-    }
-
-    @AfterEach
-    void tearDown() {
-        // A parked "Server thread" is a daemon thread, but releasing the stub stops it from
-        // waking up inside a later test.
-        main.releaseDonateCase();
-        service.cancelScheduler();
-        main.close();
-        bukkit.close();
-    }
+class MainThreadRegressionTest extends PluginTestBase {
 
     @Test
     @DisplayName("the daily check runs as a repeating task on the server thread")
     void dailyCheckIsRepeatingTask() {
+        startService();
+
         DonateCaseStubs.RecordingScheduler.Registered pass = main.scheduler().lastRepeating();
         assertNotNull(pass, "startScheduler must register a repeating task");
         assertTrue(pass.period() > 0, "the daily check must repeat");
+        assertEquals(20L, pass.period(), "the shipped configuration checks once per second");
         assertEquals(1, main.scheduler().repeatingCount(), "only one periodic check may be registered");
     }
 
     @Test
-    @DisplayName("a cold DonateCase key lookup never parks the server thread")
+    @DisplayName("a DonateCase future that never completes cannot park the server thread")
     void coldKeyLookupDoesNotHoldServerThread() {
+        startService();
         bukkit.join("xVortex01");
         // Cold DonateCase cache: getCache() falls through to get() == getAsync().join(), and the
-        // database is unreachable, so that join never returns. This is the incident.
+        // database is unreachable, so that join never returns. This is the incident. The fault has to be
+        // armed before the first lookup, or the test would watch a healthy round instead.
         main.keyManager().hang("xVortex01");
+        awaitReady();
 
-        assertNull(tick());
+        assertTrue(awaitReads(1) >= 1, "the key lookup must still be attempted");
+        assertNull(tick(), "the server thread must not wait for the outstanding lookup");
+        assertEquals(0, main.keyManager().writeCount(), "an unanswered lookup must not grant keys");
     }
 
     @Test
-    @DisplayName("a slow DonateCase key lookup never parks the server thread")
-    void slowKeyLookupDoesNotHoldServerThread() {
+    @DisplayName("a database that answers after seconds cannot park the server thread")
+    void slowKeyLookupDoesNotHoldServerThread() throws IOException {
+        startService(ConfigYaml.config().fastFail());
         bukkit.join("xVortex01");
         main.keyManager().delay(3_000);
+        awaitReady();
 
+        assertTrue(awaitReads(1) >= 1, "the key lookup must still be attempted");
+        // The pass keeps running while the answer is outstanding.
         assertNull(tick());
-        // The pass must stay cheap even when another player needs a fresh answer.
+        assertNull(tick());
+        awaitCoolingDown();
+        assertEquals(0, main.keyManager().writeCount(), "a slow answer must not become a duplicate grant");
+
+        // The pass has to stay cheap for the next player as well, and it must not queue more work.
         bukkit.join("SecondPlayer");
         assertNull(tick());
+        int reads = main.keyManager().readCount();
+        assertNull(tick());
+        assertEquals(reads, main.keyManager().readCount(),
+                "no new lookup may start while the dependency is cooling off");
     }
 
     @Test
-    @DisplayName("one unreachable player does not abort the rest of the pass")
-    void failingLookupKeepsServingOtherPlayers() {
+    @DisplayName("an exception from DonateCase does not escape the scheduled task")
+    void failingLookupKeepsServingOtherPlayers() throws IOException {
+        startService(ConfigYaml.config().fastFail());
         bukkit.join("Broken");
-        bukkit.join("Healthy");
+        // Arm the fault before the first lookup, otherwise a healthy round grants the key and the test
+        // would watch a success instead of the failure it is about.
         main.keyManager().fail("Broken");
-        main.keyManager().withKeys("Healthy", 0);
+        awaitReady();
 
+        assertTrue(awaitReads(1) >= 1, "the key lookup must still be attempted");
         assertNull(tick(), "an exception from DonateCase must not escape the scheduled task");
-        assertEquals(2, main.keyManager().readCount(), "both players must be evaluated");
+        assertNull(tick(), "the check must survive the failure and keep running");
+        assertEquals(0, main.keyManager().writeCount(),
+                "a failed lookup must not be read as 'the player has no keys'");
+        assertTrue(hasLogContaining("key lookup"), "the failure has to be visible in the log");
     }
 
     @Test
     @DisplayName("waiting for DonateCase happens off the server thread")
-    void databaseWaitHappensOffTheServerThread() throws InterruptedException {
+    void databaseWaitHappensOffTheServerThread() {
+        startService();
         bukkit.join("xVortex01");
+        awaitReady();
         main.keyManager().delay(300);
 
-        assertNull(tick());
-        // Let the asynchronous part finish and post its result back to the server thread.
-        for (int i = 0; i < 5; i++) {
-            Thread.sleep(100L);
+        for (int i = 0; i < 6; i++) {
+            sleepQuietly(100L);
             assertNull(tick(), "tick " + i + " must not block the server thread");
         }
 
         assertTrue(main.keyManager().readCount() >= 1, "the key lookup must still be performed");
         assertEquals(0, bukkit.offThreadAccess().size(),
                 "Bukkit API that needs the server thread was used off it: " + bukkit.offThreadAccess());
-    }
-
-    /** Plays one server tick, failing if the plugin keeps the server thread busy. */
-    private Throwable tick() {
-        assertNotNull(main.scheduler().lastRepeating(), "the daily check must be scheduled");
-        return bukkit.run(() -> main.scheduler().tick(), SERVER_THREAD_BUDGET_MS);
     }
 }
