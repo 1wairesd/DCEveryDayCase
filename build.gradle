@@ -22,6 +22,27 @@ dependencies {
 
     compileOnly 'org.projectlombok:lombok:1.18.30'
     annotationProcessor 'org.projectlombok:lombok:1.18.30'
+
+    // The plugin resolves all of these against the server at runtime, so the test
+    // source set has to re-declare them: compileOnly artifacts are not test runtime deps.
+    testImplementation "org.spigotmc:spigot-api:1.16.5-R0.1-SNAPSHOT"
+    testImplementation "com.github.Jodexx.DonateCase:api:v2.2.9.9"
+    testImplementation "com.github.Jodexx.DonateCase:spigot-api:v2.2.9.9"
+    testImplementation "me.clip:placeholderapi:2.11.6"
+    testImplementation 'org.xerial:sqlite-jdbc:3.46.1.3'
+    testImplementation platform('org.junit:junit-bom:5.10.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+    testAnnotationProcessor 'org.projectlombok:lombok:1.18.30'
+}
+
+test {
+    useJUnitPlatform()
+    testLogging {
+        events 'failed', 'skipped'
+        exceptionFormat 'full'
+    }
 }
 
 java {
