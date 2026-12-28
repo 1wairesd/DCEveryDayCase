@@ -27,14 +27,12 @@ import java.util.logging.Logger;
  *
  * <p><b>Threading.</b> Every method queues its work and hands the result back on the server thread, so no
  * caller ever waits: that is what a locked file or a slow disk must not be allowed to do to the tick loop.
- * One worker thread owns the one {@link Connection} - the previous version handed that same connection to
- * several Bukkit worker threads and opened yet another one for every save, so statements could interleave
- * on it. A single FIFO queue also orders the work: a reload always runs behind the saves that were issued
- * before it, and a save never overwrites a newer one.
+ * One worker thread owns the one {@link Connection}, so statements cannot interleave on it. A single FIFO
+ * queue also orders the work: a reload always runs behind the saves that were issued before it, and a save
+ * never overwrites a newer one.
  *
  * <p>The queue is unbounded on purpose. Submissions come from a once-a-second pass, one save per change and
- * one statement per command, so there is nothing to pile up, and a job that cannot be started yet is worse
- * than a job that waits: dropping it would lose a player's timer.
+ * one statement per command, so there is nothing to pile up, and refusing a job would lose a player's timer.
  */
 public class DatabaseManager {
 
@@ -74,12 +72,13 @@ public class DatabaseManager {
 
     /** Reads every stored timer; the callback gets {@code null} when the read failed. */
     public void loadNextClaimTimes(Consumer<Map<String, Long>> onMainThread) {
-        submit(() -> run(this::selectAllClaimTimes, null, "load"), null, onMainThread);
+        submit(() -> executeWithReconnect(this::selectAllClaimTimes, null, "load"), null, onMainThread);
     }
 
     /**
      * Rewrites the whole timer table from a snapshot taken here, on the calling thread, so the worker can
-     * never observe the map while the server thread is mutating it.
+     * never observe the map while the server thread is mutating it. An empty table has nothing to write and
+     * is reported as stored right away.
      *
      * @param onDone may be {@code null}; gets {@code true} only once the batch is committed
      */
@@ -89,7 +88,7 @@ public class DatabaseManager {
             return;
         }
         final Map<String, Long> snapshot = new HashMap<>(times);
-        submit(() -> run(connection -> {
+        submit(() -> executeWithReconnect(connection -> {
             saveAll(connection, snapshot);
             return Boolean.TRUE;
         }, Boolean.FALSE, "save"), Boolean.FALSE, onDone);
@@ -100,8 +99,8 @@ public class DatabaseManager {
      * player who never asked for notifications, so a broken database cannot spam anybody.
      */
     public void getNotificationStatus(String playerName, Consumer<Boolean> onMainThread) {
-        submit(() -> run(connection -> selectNotification(connection, playerName), Boolean.FALSE, "read"),
-                Boolean.FALSE, onMainThread);
+        submit(() -> executeWithReconnect(connection -> selectNotification(connection, playerName),
+                Boolean.FALSE, "read"), Boolean.FALSE, onMainThread);
     }
 
     /**
@@ -112,7 +111,7 @@ public class DatabaseManager {
      * @param onMainThread {@code null} when nothing could be stored
      */
     public void toggleNotification(String playerName, Consumer<Boolean> onMainThread) {
-        submit(() -> run(connection -> {
+        submit(() -> executeWithReconnect(connection -> {
             boolean next = !selectNotification(connection, playerName);
             updateNotification(connection, playerName, next);
             return next;
@@ -125,7 +124,7 @@ public class DatabaseManager {
             try {
                 closeQuietly();
                 open();
-                logger.info("Database reloaded successfully.");
+                logger.info("Database reloaded.");
             } catch (Exception e) {
                 log.severe("db.reload", "Error reloading database", e);
             }
@@ -145,10 +144,6 @@ public class DatabaseManager {
         io.execute(this::closeQuietly);
         io.shutdown();
     }
-
-    // ---------------------------------------------------------------------------------------------
-    // Queueing
-    // ---------------------------------------------------------------------------------------------
 
     /** Runs {@code work} on the worker thread and delivers its value to {@code onMainThread}. */
     private <T> void submit(Callable<T> work, T fallback, Consumer<T> onMainThread) {
@@ -172,13 +167,11 @@ public class DatabaseManager {
                 if (!stopped) onMainThread.accept(value);
             }, 0L);
         } catch (Throwable t) {
-            logger.log(Level.WARNING, "A database result could not be handed to the server thread", t);
+            log.warn("db.post", "A database result could not be handed to the server thread", t);
         }
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // Worker-thread internals: everything below runs on the single "dcedc-db" thread.
-    // ---------------------------------------------------------------------------------------------
+    // Everything below runs on the single "dcedc-db" thread.
 
     private void open() throws Exception {
         Class.forName("org.sqlite.JDBC");
@@ -198,7 +191,7 @@ public class DatabaseManager {
     }
 
     /** Runs the work, reconnecting once when the connection went away or was invalidated. */
-    private <T> T run(SqlFunction<T> work, T fallback, String what) {
+    private <T> T executeWithReconnect(SqlFunction<T> work, T fallback, String operation) {
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
                 if (connection == null || connection.isClosed()) open();
@@ -206,13 +199,14 @@ public class DatabaseManager {
             } catch (SQLException e) {
                 closeQuietly();
                 if (attempt == 0) {
-                    log.warn("db." + what, "Database " + what + " failed, reconnecting: " + e.getMessage());
+                    log.warn("db." + operation, "Database " + operation + " failed, reconnecting", e);
                 } else {
-                    log.severe("db." + what, "Database " + what + " failed after reconnecting", e);
+                    log.severe("db." + operation, "Database " + operation + " failed after reconnecting", e);
                 }
             } catch (Exception e) {
                 closeQuietly();
-                log.severe("db." + what, "Database " + what + " failed, the driver cannot be prepared", e);
+                log.severe("db." + operation,
+                        "Database " + operation + " failed, the driver cannot be prepared", e);
                 break;
             }
         }
@@ -284,11 +278,11 @@ public class DatabaseManager {
         try {
             current.close();
         } catch (SQLException e) {
-            logger.log(Level.WARNING, "Error closing database connection", e);
+            log.warn("db.close", "Error closing database connection", e);
         }
     }
 
-    /** JDBC work that may fail; {@link #run} turns the failure into the caller's fallback value. */
+    /** JDBC work that may fail; {@link #executeWithReconnect} turns the failure into the caller's fallback. */
     private interface SqlFunction<T> {
         T apply(Connection connection) throws SQLException;
     }

@@ -22,15 +22,15 @@ import java.util.logging.Logger;
 /**
  * Hands out the free daily case key to every online player once per cooldown.
  *
- * <p><b>Execution model.</b> The server thread runs {@link #runPass()} and the entry points at the bottom
- * of this class; it never waits for a database, a future or a thread. Version 2.3 called
- * {@code CaseKeyManager.getCache} from the periodic check, whose cold entry is {@code getAsync(...).join()},
- * and that is what froze the tick loop on 2026-12-28. Every answer - from DonateCase through
- * {@link DonateCaseBridge} and from SQLite through {@link DatabaseManager} - now arrives as a one-shot task
- * back on the server thread, so Bukkit and the fields below are only touched from there.
+ * <p><b>Execution model.</b> The server thread runs {@link #runPass()} and the entry points at the bottom of
+ * this class; it never waits for a database, a future or a thread. The synchronous key access of DonateCase
+ * ({@code get}, and {@code getCache} whenever its cache holds no fresh entry) blocks until the dependency's
+ * database answers, and a task that runs once a second may not do that. Every answer - from DonateCase
+ * through {@link DonateCaseBridge} and from SQLite through {@link DatabaseManager} - arrives as a one-shot
+ * task back on the server thread, so Bukkit and the fields below are only touched from there.
  *
  * <pre>
- *   server thread   runPass, decide, apply answers          (no waiting, no I/O)
+ *   server thread   runPass, grantIfDue, apply answers      (no waiting, no I/O)
  *   DonateCase      getAsync / add, answered by its own pool
  *   dcedc-db        SQLite reads and writes, one thread, FIFO
  * </pre>
@@ -38,14 +38,14 @@ import java.util.logging.Logger;
  * <p><b>Unknown is not zero.</b> A lookup that ends in an exception or never arrives yields
  * {@link DonateCaseBridge#UNKNOWN_COUNT}, and nothing is granted on the strength of such an answer: the
  * request is released after a deadline, and enough of them pause the whole feature for a window that
- * doubles until the dependency answers again - so a dependency that is silent is queried less and less
- * often, and recovers without a restart. What the answer cannot say is why it is zero: DonateCase reports
- * a failed key read as zero keys, so an outage that answers with errors is invisible to the read path and
- * only the write status exposes it. That limitation and its bounds are in {@code docs/donatecase-limits.md}.
+ * doubles until the dependency answers again, so a silent dependency is queried less and less often and
+ * recovers without a restart. What an answer cannot say is why it is zero: DonateCase reports a failed key
+ * read as zero keys, so a dependency that answers with errors is invisible to the read path and only the
+ * write status exposes it. That limitation and its bounds are in {@code docs/donatecase-limits.md}.
  */
 public class DailyCaseService {
 
-    /** Version 2.3 checked the roster once a second; that rhythm is kept on purpose. */
+    /** One pass per second: slower would delay a player who is due, faster would multiply key lookups. */
     private static final long CHECK_PERIOD_TICKS = 20L;
     /** Shortest spacing between two attempts to read the stored timers. */
     private static final long LOAD_RETRY_MILLIS = 1_000L;
@@ -83,8 +83,8 @@ public class DailyCaseService {
     /** Joins that arrived before the stored timers were readable, replayed once they are. */
     private final Set<String> deferredJoins = ConcurrentHashMap.newKeySet();
     /**
-     * Players granted a key they have not opened yet. Public field, as in version 2.3, because the
-     * {@code DCEDCAPI.isPending} contract and other addons already read it; cleared when the case opens.
+     * Players granted a key they have not opened yet, cleared once the case opens. Public because
+     * {@code DCEDCAPI.isPending} and other addons read it directly.
      */
     public final Set<String> pendingKeys = ConcurrentHashMap.newKeySet();
 
@@ -126,10 +126,6 @@ public class DailyCaseService {
         applySettings(claimCooldown, caseName, keysAmount, debug);
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // Lifecycle
-    // ---------------------------------------------------------------------------------------------
-
     /** Registers the periodic check. Idempotent: a second call replaces the first task. */
     public void startScheduler() {
         if (stopped) return;
@@ -145,7 +141,7 @@ public class DailyCaseService {
             task.cancel();
         } catch (Throwable t) {
             // DonateCase may already be gone, in which case its tasks died with it.
-            log.warn("cancel", "The daily check task could not be cancelled: " + t);
+            log.warn("cancel", "The daily check task could not be cancelled", t);
         }
     }
 
@@ -167,9 +163,6 @@ public class DailyCaseService {
         ConfigManager config = addon.getConfigManager();
         applySettings(config.getClaimCooldown() * 1000L, config.getCaseName(),
                 config.getKeysAmount(), config.isDebug());
-        this.keyCacheTtlMillis = config.getKeyCacheTtlMillis();
-        this.retryBackoffMillis = config.getRetryBackoffMillis();
-        this.requestTimeoutMillis = config.getRequestTimeoutMillis();
         this.pauseWindowMillis = retryBackoffMillis;
         this.pauseUntilMillis = 0L;
         // The log window and the DonateCase deadlines both come from the configuration, so the objects that
@@ -189,7 +182,6 @@ public class DailyCaseService {
 
         cancelScheduler();
         startScheduler();
-        logger.info("DailyCaseService reloaded successfully.");
     }
 
     private void applySettings(long claimCooldown, String caseName, int keysAmount, boolean debug) {
@@ -203,9 +195,7 @@ public class DailyCaseService {
         this.requestTimeoutMillis = config.getRequestTimeoutMillis();
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // The periodic pass: everything below runs on the server thread and must not block.
-    // ---------------------------------------------------------------------------------------------
+    // Everything below runs on the server thread and must not block.
 
     private void runPass() {
         try {
@@ -242,7 +232,7 @@ public class DailyCaseService {
 
         // A count that was confirmed moments ago is still the answer; asking again would only add queries.
         if (state.keysAnsweredAt != 0L && now - state.keysAnsweredAt <= keyCacheTtlMillis) {
-            decide(player, state, state.keys, now);
+            grantIfDue(player, state, state.keys, now);
             return;
         }
 
@@ -272,11 +262,14 @@ public class DailyCaseService {
         }
 
         Player player = Bukkit.getPlayer(name);
-        if (player != null) decide(player, state, count, now);
+        if (player != null) grantIfDue(player, state, count, now);
     }
 
-    /** The single rule of when a key is handed out, used by the pass, the join and the API alike. */
-    private void decide(Player player, PlayerState state, int keys, long now) {
+    /**
+     * The one rule of when a key goes out - a confirmed count of none and a passed deadline - used by the
+     * pass, the join and the API alike.
+     */
+    private void grantIfDue(Player player, PlayerState state, int keys, long now) {
         if (keys > 0) return;
         String name = player.getName();
         Long nextClaim = nextClaimTimes.get(name);
@@ -291,9 +284,8 @@ public class DailyCaseService {
     }
 
     /**
-     * Moves the cooldown forward and hands the write over, in the order version 2.3 used. The claim time is
-     * the caller's business: the join of a switched-off check keeps the legacy {@code -1} marker, because in
-     * that mode the join itself is the whole grant.
+     * Moves the cooldown forward and hands the write over. The claim time belongs to the caller: the join of
+     * a switched-off check passes the -1 "always due" marker, because there the join is the whole grant.
      */
     private void grant(String name, PlayerState state, long claimTime) {
         long now = System.currentTimeMillis();
@@ -360,8 +352,7 @@ public class DailyCaseService {
             return;
         }
         // The timer stays where it is: repeating the grant could duplicate keys that were already written,
-        // so the player waits for the next cooldown instead. The keys may be theirs, so they are told,
-        // exactly as version 2.3 told them on an answer it had not looked at.
+        // so the player waits for the next cooldown instead. The keys may be theirs, so they are told.
         notifyPlayer(name);
         log.warn("grant.unknown", "The key grant for " + name + " has no confirmed result and is not"
                 + " repeated, because the keys may already have been written");
@@ -407,10 +398,6 @@ public class DailyCaseService {
         return System.currentTimeMillis() < pauseUntilMillis;
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // Notifications
-    // ---------------------------------------------------------------------------------------------
-
     /**
      * Resolves the per-player switch from SQLite without blocking, then messages the player. A missing
      * answer means "off", which is also the state of a new account.
@@ -439,10 +426,6 @@ public class DailyCaseService {
     public void applyNotificationStatus(String playerName, boolean enabled) {
         notificationCache.put(playerName, enabled);
     }
-
-    // ---------------------------------------------------------------------------------------------
-    // Stored timers
-    // ---------------------------------------------------------------------------------------------
 
     /** Starts the background read of the timers when it is due; no thread is ever waited on. */
     private void loadClaimTimes(long now) {
@@ -493,36 +476,18 @@ public class DailyCaseService {
         });
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // Entry points used by listeners, commands and the plugin API
-    // ---------------------------------------------------------------------------------------------
+    // Entry points used by listeners, commands and the plugin API; they accept calls from any thread.
 
-    /** Checks one player. Safe to call from an asynchronous event handler. */
+    /** Checks one player against the daily rule. */
     public void checkPlayer(Player player) {
         onMainThread(() -> checkPlayerOnMain(player, System.currentTimeMillis()));
     }
 
     /**
-     * Registers a player who has never been seen before: the cooldown starts now, and in "case" mode the
-     * keys go out as soon as the count is confirmed. Safe to call from any thread.
-     */
-    public void handleNewPlayerCase(Player player, long now) {
-        onMainThread(() -> {
-            PlayerState state = stateOf(player.getName());
-            // A fresh session must not inherit an answer that was confirmed for the old one.
-            state.keysAnsweredAt = 0L;
-            checkPlayerOnMain(player, now);
-        });
-    }
-
-    /**
-     * Handles a player joining.
-     *
-     * <p>Version 2.3 handed the key out straight away, trusting that a name missing from the timer table
-     * had never been seen before. A database error breaks that trust: an empty table then means "everybody
-     * is new", and each reconnect writes another key. The decision is still taken from the timer table, but
-     * the key count is confirmed by DonateCase first, and the confirmation starts on the spot so a new
-     * player is served no later than before.
+     * Handles a player joining: the timers say whether the player is due, and the key count is confirmed by
+     * DonateCase before anything is written. A join that arrives before the stored timers are readable is
+     * deferred to the pass that reads them, because an unread table makes every player look new and each
+     * reconnect would then write another key.
      */
     public void handlePlayerJoin(String name) {
         onMainThread(() -> joinOnMain(name));
@@ -536,15 +501,15 @@ public class DailyCaseService {
             return;
         }
         if (config.isTurnOffDailyCaseLogic()) {
-            // With the check switched off the join is the only chance to serve this player, so it keeps the
-            // legacy behaviour: one key per name that has no row, marked with the -1 "always due" timer.
+            // With the check switched off the join is the only chance to serve this player, so one key goes
+            // out per name that has no row, marked with the -1 "always due" timer.
             if (nextClaimTimes.containsKey(name)) return;
             grant(name, stateOf(name), -1L);
             return;
         }
         Player player = Bukkit.getPlayer(name);
         if (player == null) return;
-        // Neither a cached answer from before the reconnect nor the next pass may decide this session.
+        // Neither an answer confirmed before the reconnect nor the next pass may decide this join.
         PlayerState state = stateOf(name);
         state.keysAnsweredAt = 0L;
         state.nextCheckAt = 0L;
@@ -622,13 +587,9 @@ public class DailyCaseService {
         try {
             scheduler.run(addon.getAddon(), guarded, 0L);
         } catch (Throwable t) {
-            log.warn("post", "Work could not be handed to the server thread: " + t);
+            log.warn("post.work", "Work could not be handed to the server thread", t);
         }
     }
-
-    // ---------------------------------------------------------------------------------------------
-    // Accessors
-    // ---------------------------------------------------------------------------------------------
 
     /** Last confirmed key count for a player, or {@code null} when it is not known. Never blocks. */
     public Integer getCachedKeyCount(String playerName) {

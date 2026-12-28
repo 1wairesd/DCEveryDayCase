@@ -9,12 +9,10 @@ import org.jetbrains.annotations.NotNull;
 /**
  * {@code %dceverydaycase_remaining_time%}.
  *
- * <p>The previous version asked DonateCase's key cache here, which on a cold entry is
- * {@code getAsync(player).join()} - the exact call that froze the server thread on 2026-12-28.
- * Placeholders are requested wherever a scoreboard, a sign or a GUI is refreshed, sometimes several
+ * <p>Placeholders are requested wherever a scoreboard, a sign or a GUI is refreshed, sometimes several
  * times per tick and not always from the server thread, so this expansion only reads the snapshot the
- * periodic check maintains. A value that is not in the snapshot is reported through the claim timer,
- * which is the same answer the old code gave for a player holding no keys.
+ * periodic check maintains and never reaches DonateCase. A player who is not in the snapshot is answered
+ * from the claim timer, which is what a player holding no keys used to see.
  */
 public class DCEveryDayCaseExpansion extends PlaceholderExpansion {
     private final Main plugin;
@@ -52,7 +50,7 @@ public class DCEveryDayCaseExpansion extends PlaceholderExpansion {
             return info != null ? info : "";
         }
 
-        // Everything below reads memory: the periodic check owns the only contact with DonateCase.
+        // Everything below reads memory; the periodic check is the only place that reaches DonateCase.
         String name = player.getName();
         long now = System.currentTimeMillis();
         Integer keys = service.getCachedKeyCount(name);

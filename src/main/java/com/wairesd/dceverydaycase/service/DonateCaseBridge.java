@@ -15,21 +15,21 @@ import java.util.function.Supplier;
 /**
  * The only place in DCEveryDayCase that reads or writes the DonateCase key store.
  *
- * <p>DonateCase 2.3.0.2 offers the same data in two shapes. {@code get} and {@code getCache} wait: the
- * first is {@code getAsync(...).join()}, and the second falls through to it whenever its static
- * one-second cache holds no fresh entry - which is exactly the plugin's check period, so both reachable
- * from the periodic check are the call that froze the server thread on 2026-12-28. This class only ever
- * uses {@code getAsync} and {@code add}, and hands every answer back as a task on the server thread,
- * which is also the only thread allowed to touch Bukkit and the plugin's own state.
+ * <p>DonateCase offers the same data in two shapes. {@code get} and {@code getCache} wait: the first is
+ * {@code getAsync(...).join()}, and the second falls through to it whenever its static one-second cache
+ * holds no fresh entry - which is the length of this plugin's check period, so a periodic pass never finds
+ * that cache warm. This class only ever uses {@code getAsync} and {@code add}, and hands every answer back
+ * as a task on the server thread, which is also the only thread allowed to touch Bukkit and the plugin's
+ * own state.
  *
  * <p>A call here never waits, so it can also never report a result it does not have: an answer that does
  * not arrive simply does not come back, and the caller times its own requests out. See
- * {@code docs/donatecase-limits.md} for what the third-party API makes impossible. One of those limits
- * shapes everything above this class: {@code CaseDatabaseImpl.getKeys(name, player)} catches the
- * {@code SQLException} of a broken database, logs it and returns {@code 0}, so a failed read is
- * indistinguishable from a player who genuinely holds no keys. {@link #UNKNOWN_COUNT} therefore marks an
- * exception or a missing answer only - never a database error - and the write status of
- * {@link #grantKeys} is the only place the dependency reports failure at all.
+ * {@code docs/donatecase-limits.md} for what the third-party API makes impossible. One of those limits,
+ * read out of the 2.3.0.2 sources, shapes everything above this class: {@code getKeys} of
+ * {@code CaseDatabaseImpl} catches the {@code SQLException} of a broken database, logs it and returns
+ * {@code 0}, so a failed read is indistinguishable from a player who genuinely holds no keys.
+ * {@link #UNKNOWN_COUNT} therefore marks an exception or a missing answer only - never a database error -
+ * and the write status of {@link #grantKeys} is the only place the dependency reports failure at all.
  */
 public final class DonateCaseBridge {
 
@@ -123,7 +123,7 @@ public final class DonateCaseBridge {
                 scheduler.run(owner, () -> answered.accept(result, error), 0L);
             } catch (Throwable t) {
                 // DonateCase is unloading; the answer has nowhere to go and no caller waits for it.
-                log.warn("post", "A DonateCase answer could not be handed to the server thread: " + t);
+                log.warn("post.answer", "A DonateCase answer could not be handed to the server thread", t);
             }
         });
     }

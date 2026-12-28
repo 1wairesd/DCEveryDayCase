@@ -20,6 +20,7 @@ import org.bukkit.Bukkit;
 
 import java.io.File;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
@@ -90,15 +91,13 @@ public class DCEveryDayCase implements Subscriber {
 
         if (!offLogic) registerPlaceholder();
 
-        // Started in both modes: with the logic switched off the pass only keeps the stored timers and
-        // the join backlog up to date, which the previous version never persisted in that mode.
+        // Started in both modes: with the logic switched off the pass only keeps the stored timers and the
+        // join backlog up to date.
         dailyCaseService.startScheduler();
 
-        logger.info("DCEveryDayCaseAddon included");
-
         DCEDCAPI.setInstance(new DCEDCAPIImpl(dailyCaseService));
-
         dcapi.getEventBus().register(this);
+        logger.info("DCEveryDayCaseAddon included");
     }
 
     public void unload() {
@@ -121,7 +120,6 @@ public class DCEveryDayCase implements Subscriber {
             dbManager.close();
             dbManager = null;
         }
-        if (config.isDebug()) logger.info("Database connection is closed");
     }
 
     @Subscribe
@@ -151,7 +149,7 @@ public class DCEveryDayCase implements Subscriber {
             dcapi.getEventBus().unregister(listener);
         } catch (Throwable t) {
             // DonateCase may already be tearing its event bus down.
-            logger.info("The event listener could not be unregistered: " + t);
+            logger.log(Level.WARNING, "The event listener could not be unregistered", t);
         }
     }
 
@@ -170,12 +168,12 @@ public class DCEveryDayCase implements Subscriber {
             registered = current.register();
         } catch (Throwable t) {
             // PlaceholderAPI may be mid-disable, which is not a reason to fail the reload.
-            logger.warning("It was not possible to register the extension of PlaceHolder: " + t);
+            logger.log(Level.WARNING, "It was not possible to register the extension of PlaceHolder", t);
             return;
         }
         if (registered) {
-            logger.info("Expansion Placeholder is registered.");
             isPlaceholderRegistered = true;
+            if (config.isDebug()) logger.info("Expansion Placeholder is registered.");
         } else {
             logger.warning("It was not possible to register the extension of PlaceHolder.");
         }
@@ -185,7 +183,7 @@ public class DCEveryDayCase implements Subscriber {
         try {
             return Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI");
         } catch (Throwable t) {
-            logger.warning("PlaceholderAPI presence could not be checked: " + t);
+            logger.log(Level.WARNING, "PlaceholderAPI presence could not be checked", t);
             return false;
         }
     }
@@ -198,13 +196,13 @@ public class DCEveryDayCase implements Subscriber {
         if (current == null) return;
         try {
             if (current.unregister()) {
-                logger.info("Expansion Placeholder is deleted.");
+                if (config.isDebug()) logger.info("Expansion Placeholder is deleted.");
             } else {
                 logger.warning("It was not possible to delete the extension of Placeholder.");
             }
         } catch (Throwable t) {
             // PlaceholderAPI can be gone already when DonateCase unloads its addons.
-            logger.info("The PlaceholderAPI extension could not be removed: " + t);
+            logger.log(Level.WARNING, "The PlaceholderAPI extension could not be removed", t);
         }
     }
 

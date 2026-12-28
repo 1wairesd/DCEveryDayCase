@@ -9,10 +9,12 @@ import java.util.logging.Logger;
 /**
  * Logger that repeats an identical message at most once per window.
  *
- * <p>A PostgreSQL outage makes every player check fail; without throttling the plugin would write
- * one stack trace per player per second, which is what turned the 2026-12-28 stall into a log flood
- * on top of the freeze. The first occurrence is logged immediately, later ones are counted and the
+ * <p>A dependency outage makes every player check fail, which without throttling would write one stack
+ * trace per player per second. The first occurrence is logged immediately, later ones are counted and the
  * count is reported when the window opens again.
+ *
+ * <p>A window belongs to one key and one level. A warning and the failure it warns about often share a key,
+ * and a window taken by the first would otherwise swallow the report that carries the stack trace.
  */
 public final class ThrottledLogger {
 
@@ -33,14 +35,18 @@ public final class ThrottledLogger {
         report(key, message, null, Level.WARNING);
     }
 
+    public void warn(String key, String message, Throwable cause) {
+        report(key, message, cause, Level.WARNING);
+    }
+
     public void severe(String key, String message, Throwable cause) {
         report(key, message, cause, Level.SEVERE);
     }
 
-    /** Logs the message when the window for {@code key} is not occupied, and remembers it otherwise. */
+    /** Logs the message when the window of its key and level is free, and counts it otherwise. */
     public void report(String key, String message, Throwable cause, Level level) {
         long now = System.currentTimeMillis();
-        slots.compute(key, (ignored, slot) -> {
+        slots.compute(windowOf(key, level), (ignored, slot) -> {
             if (slot == null || now >= slot.until) {
                 long suppressed = slot == null ? 0L : slot.suppressed.getAndSet(0L);
                 String text = suppressed > 0
@@ -57,6 +63,10 @@ public final class ThrottledLogger {
             slot.suppressed.incrementAndGet();
             return slot;
         });
+    }
+
+    private static String windowOf(String key, Level level) {
+        return key + '#' + level.getName();
     }
 
     private static final class Slot {

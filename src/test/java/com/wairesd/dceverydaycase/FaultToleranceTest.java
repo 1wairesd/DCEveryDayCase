@@ -317,6 +317,19 @@ class FaultToleranceTest extends PluginTestBase {
     }
 
     @Test
+    @DisplayName("a failure is not hidden behind the warning that precedes it")
+    void aSevereReportSurvivesAWarningOfTheSameKey() {
+        ThrottledLogger throttled = new ThrottledLogger(main.logs().logger(), 0L);
+
+        throttled.warn("db.load", "Database load failed, reconnecting");
+        throttled.severe("db.load", "Database load failed after reconnecting",
+                new IllegalStateException("the retry failed as well"));
+
+        assertEquals(1, main.logs().count("Database load failed after reconnecting", Level.SEVERE),
+                "the report carrying the stack trace must not be swallowed by the warning of its own key");
+    }
+
+    @Test
     @DisplayName("a healthy dependency serves every online player")
     void aHealthyDependencyServesEveryOnlinePlayerFromTheBackground() throws IOException {
         startService(ConfigYaml.config().fastFail());
