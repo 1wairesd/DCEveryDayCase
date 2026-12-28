@@ -60,7 +60,7 @@ public class ConfigManager {
 
             loadCurrentLanguage(rootConfig.dailyCaseSettings.languages);
         } catch (ConfigurateException e) {
-            addon.getDCAPI().getPlatform().getLogger().log(Level.WARNING, "Error reloading configuration", e);
+            addon.getDCAPI().getPlatform().getLogger().log(Level.WARNING, "Error with loading configuration", e);
         }
     }
 

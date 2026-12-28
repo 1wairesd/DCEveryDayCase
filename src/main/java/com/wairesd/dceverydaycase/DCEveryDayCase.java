@@ -65,11 +65,14 @@ public class DCEveryDayCase implements Subscriber {
         String newPlayerChoice = config.getNewPlayerChoice();
 
         if (offLogic && newPlayerChoice.equalsIgnoreCase("timer")) {
-            logger.warning("The logic of daily cases is also disabled for the new players 'timer'. The plugin will not start.");
+            logger.warning("The daily case logic is turned off while the new player choice is 'timer'! "
+                    + "Nothing is registered. Abort.");
             return;
         }
 
-        logger.info("Launch DCEveryDayCaseAddon...");
+        // No banner line: DonateCase logs "Enabling DCEveryDayCase addon v..." for the addon and Bukkit logs
+        // "Enabling DCEveryDayCase v..." for the plugin, so a line of ours would only repeat it.
+
         // The case name is read through the service on every event, so a reload cannot leave a listener
         // comparing against a name from the previous configuration.
         openCaseListener = new OpenCaseListener(dailyCaseService);
@@ -97,11 +100,10 @@ public class DCEveryDayCase implements Subscriber {
 
         DCEDCAPI.setInstance(new DCEDCAPIImpl(dailyCaseService));
         dcapi.getEventBus().register(this);
-        logger.info("DCEveryDayCaseAddon included");
     }
 
     public void unload() {
-        logger.info("Disconnect DCEveryDayCaseAddon...");
+        // No shutdown banner either: whoever calls this method has already logged the disable.
         // Listeners first: nothing may reach the service after its tasks are cancelled.
         if (openCaseListener != null) {
             unregisterQuietly(openCaseListener);
