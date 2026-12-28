@@ -31,9 +31,16 @@ jobs:
             echo "::error::Could not read the project version from Gradle"
             exit 1
           fi
-          if [ "$TAG" != "$VER" ]; then
-            echo "::error::Tag '$TAG' does not match project version '$VER'"
-            exit 1
+          case "$TAG" in
+            "$VER"|"$VER"-*) ;;
+            *)
+              echo "::error::Tag '$TAG' is neither the project version '$VER' nor a pre-release of it"
+              exit 1
+              ;;
+          esac
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          if [[ "$TAG" == *-* ]]; then
+            echo "PRERELEASE=true" >> "$GITHUB_ENV"
           fi
 
       - name: Create GitHub release (notes only)
@@ -42,6 +49,11 @@ jobs:
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             echo "Release $GITHUB_REF_NAME already exists, skipping creation"
+          elif [ -n "$PRERELEASE" ]; then
+            gh release create "$GITHUB_REF_NAME" \
+              --title "DCEveryDayCase $GITHUB_REF_NAME" \
+              --prerelease \
+              --generate-notes
           else
             gh release create "$GITHUB_REF_NAME" \
               --title "DCEveryDayCase $GITHUB_REF_NAME" \
@@ -58,7 +70,7 @@ jobs:
             echo "$BODY" >> "$GITHUB_ENV"
             echo "EOF" >> "$GITHUB_ENV"
           fi
-          ./gradlew modrinth --no-daemon
+          ./gradlew modrinth "-PreleaseTag=$TAG" --no-daemon
 
       - name: Attach jar to GitHub release
         env:

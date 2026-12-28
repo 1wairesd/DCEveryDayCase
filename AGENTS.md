@@ -72,9 +72,9 @@
 ## 5. Версия и публикация релиза
 
 - Версия задана один раз в `build.gradle` (`version`), в `plugin.yml` и `addon.yml` она попадает через `processResources`. Не меняй её без явной просьбы.
-- Релиз запускается тегом, равным версии (workflow срезает префикс `v`): push тега создаёт GitHub Release, публикует jar в Modrinth через Minotaur и прикладывает jar к релизу. Токен берётся из секрета `MODRINTH_TOKEN`, changelog — из текста релиза (`MODRINTH_CHANGELOG`).
+- Релиз запускается тегом, workflow срезает префикс `v`: тег равен версии (`2.4`) → release; тег с суффиксом (`2.4-beta.1`) → pre-release на GitHub и beta на Modrinth. Номер версии на Modrinth берётся из тега, поэтому финальный релиз не столкнётся с превью. Push тега создаёт GitHub Release, публикует jar и прикладывает его к релизу. Токен — из секрета `MODRINTH_TOKEN`, changelog — из текста релиза (`MODRINTH_CHANGELOG`).
 - Локальная публикация: `.\gradlew.bat modrinth` с переменной окружения `MODRINTH_TOKEN`; `-Pprerelease=true` публикует как beta.
-- Проект на Modrinth создаётся вручную — Minotaur добавляет версии только в существующий проект: тип Plugin, slug `dceverydaycase`, зависимость от DonateCase обязательна. Файла `LICENSE` в репозитории нет, а Modrinth требует лицензию проекта, поэтому её нужно выбрать отдельно.
+- Проект на Modrinth создаётся вручную — Minotaur добавляет версии только в существующий проект: тип Plugin, slug `dceverydaycase`, зависимость от DonateCase обязательна, лицензия MIT как в `LICENSE` (совпадает с проектом DonateCase).
 - `modrinthGameVersions` в `build.gradle` — зеркало списка версий проекта DonateCase: аддон работает только рядом с ним. Расширяй осознанно, не сужай уже опубликованный список. На живой сервере сборка проверена только для Purpur 1.21.11.
 - Без явной просьбы не публикуй и не ставь теги.
 

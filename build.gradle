@@ -84,11 +84,16 @@ def modrinthGameVersions = [
 
 // Modrinth publish config — run with: ./gradlew modrinth
 // Needs the MODRINTH_TOKEN environment variable; -Pprerelease=true publishes as beta.
+// -PreleaseTag=<tag> names the published version, so a pre-release tag cannot collide with
+// the final release of the same project version.
+def releaseTag = providers.gradleProperty('releaseTag').getOrElse(project.version.toString())
+def isPrerelease = releaseTag.contains('-') || providers.gradleProperty('prerelease').getOrElse('') == 'true'
+
 modrinth {
     token = providers.environmentVariable('MODRINTH_TOKEN').orElse('')
     projectId = 'dceverydaycase'
-    versionNumber = project.version.toString()
-    versionType = project.findProperty('prerelease') == 'true' ? 'beta' : 'release'
+    versionNumber = releaseTag
+    versionType = isPrerelease ? 'beta' : 'release'
     uploadFile = tasks.jar
     gameVersions = modrinthGameVersions
     loaders = ['paper', 'spigot', 'purpur']
